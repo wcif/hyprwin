@@ -6,7 +6,11 @@ namespace HyprWin.Core.Layouts;
 /// </summary>
 public interface ILayout
 {
+    /// <summary>Slot order, including minimized windows. Arrange skips suspended slots.</summary>
     IEnumerable<nint> Windows { get; }
+    void Suspend(nint window, bool suspended);
+    void ReplaceWindow(nint old, nint replacement);
+    LayoutState Capture();
 
     /// <summary>Adds a window, next to <paramref name="near"/> if that window is in the layout.</summary>
     void Add(nint window, nint near);

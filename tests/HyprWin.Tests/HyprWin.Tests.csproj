@@ -10,6 +10,7 @@
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
+    <Compile Include="../HyprWin.Smoke/GlideProbe.cs" Link="GlideProbe.cs" />
     <ProjectReference Include="../../src/HyprWin.Core/HyprWin.Core.csproj" />
   </ItemGroup>
 </Project>

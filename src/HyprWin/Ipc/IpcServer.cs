@@ -10,7 +10,7 @@ namespace HyprWin.Ipc;
 /// Control for scripts and other programs, see docs/IPC.md. A client connects to the pipe, sends one line and gets
 /// one line of JSON back, or a line per event after "subscribe".
 /// </summary>
-internal sealed class IpcServer(Func<string, string, object> handle) : IDisposable
+internal sealed class IpcServer(Func<string, string, object> handle, string? pipeName = null) : IDisposable
 {
     public static readonly string PipeName = $"hyprwin-{Environment.UserName}";
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
@@ -44,7 +44,7 @@ internal sealed class IpcServer(Func<string, string, object> handle) : IDisposab
             try
             {
                 // CurrentUserOnly also keeps normal programs out when HyprWin runs as administrator: "exec" would raise their rights.
-                pipe = new NamedPipeServerStream(PipeName, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
+                pipe = new NamedPipeServerStream(pipeName ?? PipeName, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
                     PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                 await pipe.WaitForConnectionAsync(_stop.Token);
                 _ = ServeAsync(pipe);
@@ -63,6 +63,25 @@ internal sealed class IpcServer(Func<string, string, object> handle) : IDisposab
         }
     }
 
+    internal const int MaxRequestLength = 16384;
+
+    // StreamReader.ReadLineAsync has no length limit. Bound memory even if the sender never sends a newline.
+    private static async Task<string?> ReadRequestAsync(StreamReader reader, CancellationToken token)
+    {
+        char[] buffer = new char[1024];
+        var line = new StringBuilder();
+        while (true)
+        {
+            int read = await reader.ReadAsync(buffer, token);
+            if (read == 0) return "";
+            int end = Array.IndexOf(buffer, '\n', 0, read);
+            int count = end < 0 ? read : end;
+            if (line.Length + count > MaxRequestLength) return null;
+            line.Append(buffer, 0, count);
+            if (end >= 0) return line.ToString().Trim();
+        }
+    }
+
     private async Task ServeAsync(NamedPipeServerStream pipe)
     {
         try
@@ -72,7 +91,12 @@ internal sealed class IpcServer(Func<string, string, object> handle) : IDisposab
             await using var writer = new StreamWriter(pipe, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true, NewLine = "\n" };
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
             timeout.CancelAfter(5000);
-            string request = (await reader.ReadLineAsync(timeout.Token) ?? "").Trim();
+            string? request = await ReadRequestAsync(reader, timeout.Token);
+            if (request is null)
+            {
+                await writer.WriteLineAsync(Serialize(new { Error = "IPC request too long" }));
+                return;
+            }
             Log.Debug($"IPC: {request}");
             if (request == "subscribe")
             {
@@ -94,12 +118,22 @@ internal sealed class IpcServer(Func<string, string, object> handle) : IDisposab
     {
         var channel = Channel.CreateBounded<string>(1000);
         lock (_subscribers) _subscribers.Add(channel);
-        await writer.WriteLineAsync(Serialize(new { @event = "subscribed" }));
-        // The client sends nothing more, so the end of its stream means that it is gone.
-        _ = reader.ReadLineAsync(_stop.Token).AsTask().ContinueWith(_ => channel.Writer.TryComplete());
         try
         {
-            await foreach (string line in channel.Reader.ReadAllAsync(_stop.Token)) await writer.WriteLineAsync(line);
+            await writer.WriteLineAsync(Serialize(new { @event = "subscribed" }));
+            // No more data is expected. One byte or EOF ends the subscription.
+            _ = reader.ReadAsync(new char[1], _stop.Token).AsTask().ContinueWith(t =>
+            {
+                _ = t.Exception;
+                channel.Writer.TryComplete();
+            });
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+            await foreach (string line in channel.Reader.ReadAllAsync(_stop.Token))
+            {
+                timeout.CancelAfter(5000);
+                await writer.WriteLineAsync(line.AsMemory(), timeout.Token);
+                timeout.CancelAfter(Timeout.Infinite);
+            }
         }
         finally
         {
@@ -116,7 +150,7 @@ internal sealed class IpcServer(Func<string, string, object> handle) : IDisposab
             pipe.Connect(2000);
             pipe.Write(Encoding.UTF8.GetBytes(request + "\n"));
             using var reader = new StreamReader(pipe, Encoding.UTF8);
-            bool failed = false;
+            bool failed = true;
             while (reader.ReadLine() is { } line)
             {
                 Console.WriteLine(line);

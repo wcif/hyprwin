@@ -1,6 +1,7 @@
 bin/
 obj/
-/artifacts/
+/artifacts/*
+!/artifacts/task3-review.ps1
 TestResults/
 .vs/
 .idea/

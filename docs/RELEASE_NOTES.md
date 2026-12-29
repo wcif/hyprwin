@@ -1,11 +1,18 @@
 HyprWin is a tiling window manager for Windows 10 and 11, inspired by Hyprland.
 
-**New in 0.7.1:** windows that grow during an animation no longer show leftovers of their old content.
+## HyprWin 0.9.1 for Windows x64
 
-**Install:** download `HyprWin-Setup-0.7.1.exe` below and run it. It needs no administrator rights and includes .NET.
-The program is not signed, so Windows SmartScreen may warn about it: "More info", then "Run anyway".
+Download **hyprwin.exe** for the standalone Daily build. It includes .NET and runs until you quit.
+You can also use `HyprWin-Setup-0.9.1.exe` for a per-user installation or extract
+`HyprWin-0.9.1-win-x64.zip` to run the portable folder. SHA-256 hashes are in `SHA256SUMS.txt`.
+These builds are unsigned.
 
-**Get out at any time:** `Ctrl+Alt+Shift+P` pauses it and `Ctrl+Alt+Shift+Q` quits it. Both put your windows back.
+New configurations enable ghost animations, critical damping, sliding workspaces and bypassing native
+size limits on final tile placement. Existing settings in `%USERPROFILE%\.config\hyprwin\init.lua` are preserved.
+
+`Ctrl+Alt+Shift+P` pauses or resumes HyprWin. `Ctrl+Alt+Shift+Q` quits it. After a forced stop,
+reopen HyprWin or run `hyprwin.exe --restore` to recover hidden windows. Recovery now runs without
+a separate watchdog process.
 
 ## What it does
 
@@ -15,10 +22,5 @@ The program is not signed, so Windows SmartScreen may warn about it: "More info"
 - Animations, gradient borders, opacity
 - Status bar with your own widgets, app launcher, control from scripts
 
-The [README](https://github.com/wcif/hyprwin#keys) lists the keys, and [CONFIG.md](https://github.com/wcif/hyprwin/blob/v0.7.1/docs/CONFIG.md) every setting.
-
-## Early version
-
-It is tested automatically on one monitor on Windows Server 2025, which has the same base as Windows 11 24H2. Not
-tested yet: several monitors with real windows, Windows 10, games, and running next to programs started as
-administrator. Blur is experimental. `Win+L` always locks the PC, because Windows does not let programs change that.
+See the [key bindings](https://github.com/masthierryi/hyprwin/blob/v0.9.1/README.md#keys)
+and [configuration reference](https://github.com/masthierryi/hyprwin/blob/v0.9.1/docs/CONFIG.md).

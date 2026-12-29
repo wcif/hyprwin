@@ -22,7 +22,6 @@ internal sealed class BarWindow : System.Windows.Window
     private readonly Action<string, string> _dispatch;
     private readonly List<(Widget Widget, FrameworkElement Element)> _widgets = [];
     private Brush _foreground = null!, _accent = null!, _background = null!;
-    private IReadOnlyList<WorkspaceItem> _workspaces = [];
     private nint _hwnd;
 
     public BarWindow(BarConfig config, OutputState output, Action<string, string> dispatch)
@@ -60,17 +59,18 @@ internal sealed class BarWindow : System.Windows.Window
 
     public void Update(OutputState output, IReadOnlyList<string> texts)
     {
+        bool showingTabs = output.Tabs.Count != 0 && _widgets.Any(pair => pair.Item1.Kind == "tabs");
         for (int i = 0; i < _widgets.Count; i++)
         {
             var (widget, element) = _widgets[i];
             if (element is StackPanel panel)
             {
-                UpdateWorkspaces(panel, output.Workspaces);
+                UpdateButtons(panel, widget.Kind == "tabs" ? output.Tabs : output.Workspaces);
                 continue;
             }
             string text = widget.Kind switch
             {
-                "title" => output.Title.Length == 0 ? "" : Bar.Format(widget, output.Title),
+                "title" => showingTabs || output.Title.Length == 0 ? "" : Bar.Format(widget, output.Title),
                 "layout" => Bar.Format(widget, output.Layout),
                 _ => texts.ElementAtOrDefault(i) ?? "",
             };
@@ -85,7 +85,7 @@ internal sealed class BarWindow : System.Windows.Window
         var section = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = side, Margin = new Thickness(6, 0, 6, 0) };
         foreach (var widget in widgets)
         {
-            FrameworkElement element = widget.Kind == "workspaces" ? new StackPanel { Orientation = Orientation.Horizontal } : new TextBlock
+            FrameworkElement element = widget.Kind is "workspaces" or "tabs" ? new StackPanel { Orientation = Orientation.Horizontal } : new TextBlock
             {
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(8, 0, 8, 0),
@@ -103,30 +103,34 @@ internal sealed class BarWindow : System.Windows.Window
         return section;
     }
 
-    private void UpdateWorkspaces(StackPanel panel, IReadOnlyList<WorkspaceItem> workspaces)
+    private void UpdateButtons(StackPanel panel, IReadOnlyList<BarItem> items)
     {
-        if (panel.Children.Count > 0 && workspaces.SequenceEqual(_workspaces)) return;
-        _workspaces = workspaces;
+        if (panel.Tag is IReadOnlyList<BarItem> previous && items.SequenceEqual(previous)) return;
+        panel.Tag = items;
         panel.Children.Clear();
-        foreach (var workspace in workspaces)
+        foreach (var item in items)
         {
             var pill = new Border
             {
                 CornerRadius = new CornerRadius(4),
-                Background = workspace.Active ? _accent : Brushes.Transparent, // transparent still takes clicks
+                Background = item.Active ? _accent : Brushes.Transparent, // transparent still takes clicks
                 Margin = new Thickness(2, 4, 2, 4),
                 MinWidth = 22,
                 Padding = new Thickness(6, 0, 6, 0),
                 Cursor = Cursors.Hand,
                 Child = new TextBlock
                 {
-                    Text = workspace.Name,
-                    Foreground = workspace.Active ? _background : _foreground,
+                    Text = item.Name,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    MaxWidth = item.Hwnd == 0 ? double.PositiveInfinity
+                        : Math.Clamp(Place.Bounds.Width / Place.Scale / Place.ExtraScale * 0.4 / items.Count - 16, 18, 180),
+                    Foreground = item.Active ? _background : _foreground,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center,
                 },
             };
-            pill.MouseLeftButtonUp += (_, _) => _dispatch("workspace", workspace.Name);
+            pill.MouseLeftButtonUp += (_, _) => _dispatch(item.Hwnd == 0 ? "workspace" : "focuswindow",
+                item.Hwnd == 0 ? item.Name : item.Hwnd.ToString());
             panel.Children.Add(pill);
         }
     }
@@ -145,7 +149,7 @@ internal sealed class BarWindow : System.Windows.Window
             return 0;
         });
         var data = Data();
-        SHAppBarMessage(ABM_NEW, ref data);
+        if (SHAppBarMessage(ABM_NEW, ref data) != 0) Win32.AppBarRecovery.Record(_hwnd);
         Reserve();
     }
 

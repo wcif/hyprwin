@@ -34,7 +34,7 @@ Windows 11 24H2) from CI.
 
 ```
 src/HyprWin.Core/          no Windows dependency, unit tested on any OS
-  Layouts/                 ILayout, DwindleLayout, MasterLayout
+  Layouts/                 ILayout, DwindleLayout, MasterLayout, OrderedLayout, GridLayout, LayoutState
   Animation.cs             curves, gradients
   Workspaces.cs            which workspace is on which monitor
   Geometry.cs              gaps, "which window is to the left?"
@@ -46,13 +46,14 @@ src/HyprWin.Core/          no Windows dependency, unit tested on any OS
 src/HyprWin/               the Windows program
   Program.cs               lifecycle, hidden message window, emergency hotkeys
   WindowManagement/        WindowManager: events and commands in, window positions out, animation. Session: crash recovery
-  Input/                   keyboard hook
+  Input/                   keyboard and mouse hooks
   Rendering/               border windows, frame clock, error banner
   Win32/                   P/Invoke declarations, window queries, opacity, taskbar
   Ipc/                     named pipe server, and the client behind "hyprwin msg"
   UI/                      bar, launcher (WPF), tray icon
   Logging/
 tests/HyprWin.Tests/       unit tests
+tests/HyprWin.DesktopTests/ real windows on a private Win32 desktop, isolated session file
 tests/HyprWin.Smoke/       end-to-end test: opens windows, presses keys, checks positions
 ```
 
@@ -89,22 +90,46 @@ and IPC share `WindowManager.Execute`.
 commands only act on windows that passed it. `close` sends `WM_CLOSE`, it never ends a process.
 
 **Restoring.** The original placement of each window is saved before it is first tiled, and restored on
-pause, quit and unhandled exceptions. If the process is killed, windows stay where they were tiled.
+pause, quit and unhandled exceptions. A recovery entry can also hold the original normal placement in
+Win32 workspace coordinates. Recovery checks the HWND, process id and window class. A successful restore
+clears pending effects while retaining layout metadata. This is best effort because the target app controls
+when it processes an asynchronous request.
 
 **Workspaces are our own, and hide windows with `SW_HIDE`.** Native virtual desktops are out (see the table).
 komorebi and GlazeWM can also cloak through an undocumented shell interface, which can break with any Windows
 update. It could become an option, but not the only way.
 
-**A hidden window can always be found again.** `session.json` lists the windows on hidden workspaces and is written
-*before* they are hidden. A watchdog process shows them when the main process is gone for any reason, and the next
-start does the same. The file also keeps windows on their workspace over a pause or restart.
+**Recovery journal.** `session.json` lists hidden workspace and group members and is written
+*before* they are hidden. The next start or `--restore` repairs an interrupted session.
+The file also keeps windows on their workspace over a pause or restart.
+
+**Layouts and groups.** A minimized or cloaked tile retains a suspended leaf. Its sibling gets the free
+space until it returns. One member per group owns a leaf. Switching members replaces the handle at that
+leaf. Detaching or closing the selected member promotes a sibling. Group membership and slot order
+are saved separately. A saved tree is rebuilt from validated postorder pairs only when all live handles
+match. Duplicate handles, missing leaves, invalid ratios and overly deep saved trees cause a fresh layout.
+Ordinary layout edits use a delayed save. Hides always use the synchronous recovery path.
+
+**Drag previews.** For same-workspace drops HyprWin computes the predicted frame with a copy of the
+layout, including suspended windows, monitor scale and gaps. The preview changes when the target or
+drop zone changes. A composition failure disables the affected visual while tiling continues.
 
 **After showing or hiding, HyprWin waits a moment before it draws conclusions.** `ShowWindowAsync` returns before the
 app has reacted, and in between a window that we just asked to appear looks like one that the user closed to the
 tray. 250 ms after the last change, `Settle` compares everything once more.
 
-**Focus follows mouse polls** the cursor 20 times a second. A mouse hook would sit in the path of every mouse
-movement in the system.
+**Input and motion.** The interaction model follows Hyprland’s [mouse binds](https://wiki.hypr.land/configuring/core/binds/devices/mouse/),
+[nearest-corner resizing](https://wiki.hypr.land/configuring/layouts/dwindle-layout/) and
+[per-animation curves](https://wiki.hypr.land/configuring/core/animations/).
+The [mouse hook](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelmouseproc) shares the
+keyboard thread. It passes ordinary movement straight through. A concurrent set of eligible windows
+limits gestures to managed targets, with a separate desktop wheel path. The manager samples hover every
+25 ms, samples an active drag at frame cadence and applies the release coordinates even between frames.
+A reload replaces the binding map and invalidates queued callbacks from the old Lua state.
+
+**Recovery.** Layer changes start opaque. Only windows that accepted HyprWin’s style enter the recovery
+record as layered. A failed write prevents fading. If a workspace switch would hide windows without a
+record, the manager requests shutdown and restores placements. Tests force this failure on a private desktop.
 
 **A bad config never replaces a good one.** init.lua runs in a fresh Lua state, and only a complete success is
 applied. Errors carry the user's file and line. A Lua debug hook stops code that runs longer than two seconds.
@@ -138,7 +163,7 @@ gradients on the GPU and runs colour animations inside the compositor. It comes 
 third-party dependency, and it sets the minimum version to Windows 10 1809.
 
 **Opacity needs the same care as hiding.** A window left transparent after a crash is as lost as a hidden one, so
-`session.json` records it and the watchdog undoes it. Changing a window style waits for the app, so that happens on a
+`session.json` records it for recovery on the next start. Changing a window style waits for the app, so that happens on a
 background thread.
 
 **The bar and launcher use WPF on a thread of their own.** Text, rounded shapes and input fields are what WPF is good

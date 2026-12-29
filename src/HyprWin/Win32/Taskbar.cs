@@ -16,22 +16,53 @@ internal static class Taskbar
         void MarkFullscreenWindow(nint hwnd, [MarshalAs(UnmanagedType.Bool)] bool fullscreen);
     }
 
-    private static readonly Lazy<ITaskbarList2> List = new(() =>
+    internal sealed class Connection(Func<Action<nint, bool>> create)
     {
-        var list = (ITaskbarList2)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("56FDF344-FD6D-11d0-958A-006097C9A090"))!)!;
-        list.HrInit();
-        return list;
-    });
+        private Action<nint, bool>? _mark;
+        public void Reset() => _mark = null;
 
-    public static void MarkFullscreen(nint hwnd, bool fullscreen)
-    {
-        try
+        public void Mark(nint hwnd, bool fullscreen)
         {
-            List.Value.MarkFullscreenWindow(hwnd, fullscreen);
-        }
-        catch (COMException e) // e.g. Explorer is not running; the taskbar is then no problem either
-        {
-            Logging.Log.Debug($"MarkFullscreenWindow failed: {e.Message}");
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                try
+                {
+                    (_mark ??= create())(hwnd, fullscreen);
+                    return;
+                }
+                catch (Exception e) when (e is COMException or InvalidComObjectException or NotImplementedException or InvalidCastException)
+                {
+                    Reset();
+                    Logging.Log.Debug($"Taskbar unavailable: {e.Message}");
+                }
+            }
         }
     }
+
+    // Explorer can stall. The COM reference lives and is replaced on its own STA.
+    private static readonly System.Collections.Concurrent.BlockingCollection<(nint Window, bool Full)> Requests = new();
+
+    static Taskbar()
+    {
+        var worker = new Thread(() =>
+        {
+            var shell = new Connection(() =>
+            {
+                var list = (ITaskbarList2)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("56FDF344-FD6D-11d0-958A-006097C9A090"))!)!;
+                list.HrInit();
+                return list.MarkFullscreenWindow;
+            });
+            foreach (var (hwnd, full) in Requests.GetConsumingEnumerable())
+            {
+                if (hwnd == 0) shell.Reset();
+                else if (Native.IsWindow(hwnd)) shell.Mark(hwnd, full);
+            }
+        })
+        { IsBackground = true, Name = "taskbar" };
+        worker.SetApartmentState(ApartmentState.STA);
+        worker.Start();
+    }
+
+    public static void Reset() => Requests.Add(default);
+    public static void MarkFullscreen(nint hwnd, bool fullscreen) => Requests.Add((hwnd, fullscreen));
 }

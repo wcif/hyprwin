@@ -21,8 +21,50 @@ public sealed record Curve(double X1, double Y1, double X2, double Y2)
 }
 
 /// <param name="Duration">In milliseconds. For borderangle: one full turn.</param>
-/// <param name="Slide">For workspaces: windows also move a little, instead of only fading.</param>
-public sealed record Animation(bool Enabled, int Duration, Curve Curve, bool Slide = true);
+/// <param name="Slide">For workspaces: slide a full monitor width in addition to fading.</param>
+public sealed record Animation(bool Enabled, int Duration, Curve Curve, bool Slide = true, double StartScale = 1, bool Spring = false, bool Critical = false);
+
+/// <summary>Closed-form unit-mass spring, with time in seconds.</summary>
+public static class Spring
+{
+    public const int Duration = 470;
+    private const double Stiffness = 238.12;
+
+    public static (double Position, double Velocity) Sample(double from, double to, double velocity, double seconds, bool critical = false)
+    {
+        double offset = from - to;
+        if (critical)
+        {
+            double omega = Math.Sqrt(Stiffness);
+            double slope = velocity + omega * offset;
+            double displacement = offset + slope * seconds;
+            // A large inherited velocity toward a nearby target can cross it even at critical damping.
+            if (offset * displacement < 0) return (to, 0);
+            double e = Math.Exp(-omega * seconds);
+            return (to + e * displacement, e * (slope - omega * displacement));
+        }
+        const double decay = 24.21 / 2;
+        double frequency = Math.Sqrt(Stiffness - decay * decay);
+        double impulse = (velocity + decay * offset) / frequency;
+        var (sin, cos) = Math.SinCos(frequency * seconds);
+        double envelope = Math.Exp(-decay * seconds);
+        double value = offset * cos + impulse * sin;
+        return (to + envelope * value, envelope * (frequency * (impulse * cos - offset * sin) - decay * value));
+    }
+
+    // Ease the last few pixels to rest instead of snapping a wide split at the deadline.
+    // Differentiate the blend too, so a reversal during landing carries the actual velocity.
+    public static (double Position, double Velocity) Frame(double from, double to, double velocity, double seconds, bool critical)
+    {
+        const double end = Duration / 1000.0, tail = 0.05;
+        if (seconds >= end) return (to, 0);
+        var sample = Sample(from, to, velocity, seconds, critical);
+        if (seconds <= end - tail) return sample;
+        double t = (end - seconds) / tail, weight = t * t * (3 - 2 * t);
+        double offset = sample.Position - to;
+        return (to + offset * weight, sample.Velocity * weight - offset * 6 * t * (1 - t) / tail);
+    }
+}
 
 /// <summary>One or more colours (0xRRGGBB) at an angle in degrees, clockwise, where 0 runs from left to right.</summary>
 public sealed record Gradient(double Angle, params uint[] Colors)

@@ -13,7 +13,7 @@ namespace HyprWin;
 /// <summary>Application lifecycle: one hidden window that receives everything addressed to HyprWin as a whole.</summary>
 internal static class Program
 {
-    private const uint WM_KEYBIND = WM_APP + 1, WM_RELOAD = WM_APP + 2;
+    private const uint WM_RELOAD = WM_APP + 2;
     public const string MutexName = @"Local\HyprWin";
     private const int HotkeyPause = 1, HotkeyQuit = 2;
 
@@ -31,27 +31,29 @@ internal static class Program
     [STAThread] // for the taskbar COM object
     private static int Main(string[] args)
     {
-        if (args is ["--watchdog", var main] && int.TryParse(main, out int mainId)) return Session.RunWatchdog(mainId);
-
         if (args is ["msg", .. var request]) return IpcServer.RunClient(string.Join(' ', request));
 
-        bool list = args.Contains("--list"), debug = args.Contains("--debug");
+        bool debug = args.Contains("--debug");
         int config = Array.IndexOf(args, "--config");
         if (config >= 0 && config + 1 < args.Length)
         {
             _configPath = Path.GetFullPath(args[config + 1]);
             args = [.. args[..config], .. args[(config + 2)..]];
         }
-        if (args.Any(a => a is not ("--list" or "--debug")))
+        if (args is ["--check-config"]) return CheckConfig();
+        if (args is ["--list"]) return ListWindows();
+        bool restore = args is ["--restore"] && config < 0;
+        if (!restore && args is not ([] or ["--debug"]))
         {
-            Console.WriteLine("Usage: hyprwin [--debug | --list] [--config <file>]\n"
+            Console.WriteLine("Usage: hyprwin [--debug | --list | --check-config] [--config <file>]\n"
                 + "       hyprwin msg <request>   asks a running HyprWin something, see docs/IPC.md\n"
+                + "  --check-config  validate the Lua file without starting the manager\n"
+                + "  --restore  recover windows from an interrupted session and exit\n"
                 + "  --debug  verbose log, also printed to this console\n"
                 + "  --list   print how each open window would be treated, then exit without touching anything\n"
                 + $"  --config use this file instead of {_configPath}");
             return 2;
         }
-        if (list) return ListWindows();
 
         using var mutex = new Mutex(true, MutexName, out bool first);
         if (!first)
@@ -60,9 +62,19 @@ internal static class Program
             return 1;
         }
 
+        // The session mutex makes it safe to reclaim a previous instance's bar.
+        AppBarRecovery.Cleanup(crashed: true);
+        if (restore)
+        {
+            Console.WriteLine($"Recovered {Session.Repair()} windows.");
+            return 0;
+        }
+
         if (!debug) CloseOwnConsole();
         Log.Verbose = debug;
         Log.Open();
+        if (Environment.GetEnvironmentVariable("HYPRWIN_IDLE_TRACE") is { Length: > 0 } trace)
+            _ = IdleTrace.Capture(trace);
         Log.Info($"HyprWin {typeof(Program).Assembly.GetName().Version} on {Environment.OSVersion.VersionString}");
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
         {
@@ -70,13 +82,11 @@ internal static class Program
             _manager?.RestoreWindows();
         };
 
-        if (Session.Recover() is var lost and > 0) Log.Warn($"HyprWin did not exit normally last time, brought back {lost} hidden windows");
-        Session.StartWatchdog();
-
         // A normal (never shown) top-level window: message-only windows do not get WM_DISPLAYCHANGE.
         RegisterClass("HyprWin", Proc);
         _window = CreateWindowEx(WS_EX_TOOLWINDOW, "HyprWin", "HyprWin", WS_POPUP, 0, 0, 0, 0, 0, 0, GetModuleHandle(0), 0);
         MainThread.Start(_window);
+        if (WTSRegisterSessionNotification(_window, 0) == 0) Log.Warn("Session notification registration failed");
         var mainThread = Thread.CurrentThread;
         void Quit(PosixSignalContext signal)
         {
@@ -94,13 +104,18 @@ internal static class Program
 
         LoadConfig();
         using var watcher = WatchConfig();
-        _manager = new WindowManager(_config, _window, WM_KEYBIND);
+        _manager = new WindowManager(_config, _window, bind =>
+        {
+            if (bind.Callback is { } callback) callback();
+            else Dispatch(bind.Command, bind.Arg);
+        });
         using var ipc = new IpcServer(Answer);
         _manager.Happened += e =>
         {
-            if (e.Window is { } w) _lua?.Emit(e.Name, ("process", w.Process), ("class", w.Class), ("title", w.Title));
+            if (e.Window is { } w) _lua?.Emit(e.Name, ("process", w.Process), ("class", w.Class), ("title", w.Title),
+                ("workspace", e.Workspace!), ("hwnd", e.Hwnd.ToString()!));
             else _lua?.Emit(e.Name, ("name", e.Workspace!));
-            ipc.Publish(new { Event = e.Name, e.Workspace, e.Window?.Process, e.Window?.Class, e.Window?.Title });
+            ipc.Publish(new { Event = e.Name, e.Workspace, e.Window?.Process, e.Window?.Class, e.Window?.Title, e.Hwnd });
         };
         _bar = new Bar(_manager, _window, Dispatch);
         _manager.Changed += _bar.Update;
@@ -117,9 +132,11 @@ internal static class Program
         }
         finally
         {
+            WTSUnRegisterSessionNotification(_window);
             _manager.Stop();
             _tray.Show(false, paused: false);
             UiThread.Stop();
+            AppBarRecovery.Cleanup(crashed: false);
         }
         return 0;
     }
@@ -130,11 +147,9 @@ internal static class Program
         {
             switch (msg)
             {
-                case WM_KEYBIND:
-                    if (_config.Keybinds.ElementAtOrDefault((int)wParam) is not { } bind) return 0;
-                    if (bind.Callback is { } callback) callback();
-                    else Dispatch(bind.Command, bind.Arg);
-                    return 0;
+                case 0xFF: // WM_INPUT, DefWindowProc performs cleanup
+                    _manager?.OnRawInput(lParam);
+                    break;
                 case WM_TIMER when wParam == Bar.Timer:
                     _bar?.Tick();
                     return 0;
@@ -143,9 +158,6 @@ internal static class Program
                     return 0;
                 case WindowManager.FrameMessage:
                     _manager?.OnFrameMessage();
-                    return 0;
-                case WindowManager.LayeredMessage:
-                    _manager?.OnLayered(wParam, lParam != 0);
                     return 0;
                 case MainThread.Message:
                     MainThread.HandleMessage();
@@ -167,12 +179,23 @@ internal static class Program
                     return 0;
                 case var _ when msg == _taskbarCreated && msg != 0: // Explorer was restarted
                     _tray?.Show(_config.TrayIcon, _manager is not { Running: true }, again: true);
+                    Taskbar.Reset();
                     _bar?.Reopen();
+                    _manager?.OnShellRestart();
                     return 0;
                 case WM_HOTKEY when wParam == HotkeyQuit:
                 case WM_CLOSE:
                     PostQuitMessage(0);
                     return 0;
+                case WM_SETTINGCHANGE when wParam == SPI_SETCLIENTAREAANIMATION:
+                    _manager?.OnAnimationSettingChange();
+                    return 0;
+                case 0x2B1 when wParam is 7 or 8: // WM_WTSSESSION_CHANGE, lock/unlock
+                    _manager?.OnDisplayChange(locked: wParam == 7);
+                    return 0;
+                case 0x218 when wParam is 4 or 6 or 7 or 18: // WM_POWERBROADCAST, suspend/resume
+                    _manager?.OnDisplayChange(asleep: wParam == 4);
+                    return 1;
                 case WM_DISPLAYCHANGE:
                 case WM_SETTINGCHANGE when wParam == SPI_SETWORKAREA:
                     _manager?.OnDisplayChange();
@@ -269,14 +292,52 @@ internal static class Program
 
     private static object Answer(string verb, string rest)
     {
+        if (verb == "status") return new { Running = _manager?.Running == true, Version = typeof(Program).Assembly.GetName().Version?.ToString(3) };
+        if (verb is "pause" or "resume")
+        {
+            if (_manager?.Running == (verb == "pause")) TogglePause();
+            return new { Ok = true, Running = _manager?.Running == true };
+        }
+        if (verb == "binds") return _config.Keybinds.Select(b => new
+        {
+            Modifiers = b.Mods.ToString(), Key = b.Key, Command = b.Callback is null ? b.Command : "callback",
+            Argument = b.Command == "exec" ? null : b.Arg,
+        }).ToList();
         if (verb is "reload" or "quit") (verb, rest) = ("dispatch", verb);
         if (_manager is not { Running: true } && (verb, rest) is not ("dispatch", "reload" or "quit")) return new { Error = "HyprWin is paused" };
-        if (verb != "dispatch") return _manager!.Query(verb) ?? new { Error = $"unknown request \"{verb}\"" };
+        nint target = 0;
+        if (verb == "dispatchwindow")
+        {
+            int end = rest.IndexOf(' ');
+            if (end < 1 || !long.TryParse(rest[..end], out long hwnd) || hwnd <= 0)
+                return new { Error = "dispatchwindow needs a window handle and command" };
+            target = (nint)hwnd;
+            rest = rest[(end + 1)..].Trim();
+        }
+        else if (verb != "dispatch") return _manager!.Query(verb) ?? new { Error = $"unknown request \"{verb}\"" };
         int space = rest.IndexOf(' ');
         var (command, arg) = space < 0 ? (rest, "") : (rest[..space], rest[(space + 1)..].Trim());
         if (Commands.Problem(command, arg) is { } problem) return new { Error = problem };
-        Dispatch(command, arg);
+        if (command is "reload" or "quit" or "launcher" && target == 0) Dispatch(command, arg);
+        else if (!_manager!.Execute(command, arg, target)) return new { Error = "Command or target is unavailable" };
         return new { Ok = true };
+    }
+
+    private static int CheckConfig()
+    {
+        try
+        {
+            using var lua = new LuaConfig(_configPath, (_, _) => { }, _ => { }, Console.Error.WriteLine);
+            foreach (var warning in lua.Warnings) Console.Error.WriteLine(warning);
+            if (lua.Warnings.Count > 0) return 1;
+            Console.WriteLine($"Valid config. {lua.Config.Keybinds.Count} bindings, {lua.Config.WindowRules.Count} window rules.");
+            return 0;
+        }
+        catch (ConfigException e)
+        {
+            Console.Error.WriteLine(e.Message);
+            return 1;
+        }
     }
 
     private static int ListWindows()

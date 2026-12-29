@@ -4,6 +4,8 @@
     <Project Path="src/HyprWin/HyprWin.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/HyprWin.DesktopTests/HyprWin.DesktopTests.csproj" />
+    <Project Path="tests/HyprWin.Isolated/HyprWin.Isolated.csproj" />
     <Project Path="tests/HyprWin.Smoke/HyprWin.Smoke.csproj" />
     <Project Path="tests/HyprWin.Tests/HyprWin.Tests.csproj" />
   </Folder>

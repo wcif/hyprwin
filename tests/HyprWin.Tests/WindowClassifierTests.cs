@@ -17,6 +17,7 @@ public class WindowClassifierTests
     [InlineData("Picture in picture", "Chrome_WidgetWin_1", "chrome.exe", Normal, Topmost, false, WindowKind.Float)]
     [InlineData("Calculator", "ApplicationFrameWindow", "calculatorapp.exe", Normal, 0u, false, WindowKind.Float)] // rule
     [InlineData("", "Notepad", "notepad.exe", Normal, 0u, false, WindowKind.Ignore)]
+    [InlineData("Tool", "Transient", "app.exe", Popup | 0x40000, 0u, false, WindowKind.Float)]
     [InlineData("Splash", "Splash", "app.exe", Popup, 0u, false, WindowKind.Ignore)]
     [InlineData("Palette", "Palette", "app.exe", Normal, ToolWindow, false, WindowKind.Ignore)]
     [InlineData("On-screen keyboard", "Osk", "osk.exe", Normal, NoActivate, false, WindowKind.Ignore)]
@@ -25,6 +26,16 @@ public class WindowClassifierTests
     [InlineData("Start", "Whatever", "StartMenuExperienceHost.exe", Normal, 0u, false, WindowKind.Ignore)]
     public void Classifies(string title, string cls, string process, uint style, uint exStyle, bool owned, WindowKind expected) =>
         Assert.Equal(expected, WindowClassifier.Classify(new WindowInfo(title, cls, process, style, exStyle, owned), new Config()));
+
+    [Theory]
+    [InlineData("SearchUI.exe", 0u)]
+    [InlineData("GameBar.exe", 0u)]
+    [InlineData("app.exe", AppWindow | NoActivate)]
+    public void Shell_and_nonactivating_windows_are_protected_even_with_explicit_rules(string process, uint style)
+    {
+        var config = new Config { WindowRules = [new(WindowKind.Tile)] };
+        Assert.Equal(WindowKind.Ignore, WindowClassifier.Classify(new("Popup", "Window", process, Normal, style, false), config));
+    }
 
     [Fact]
     public void Rules_cannot_make_shell_windows_managed()

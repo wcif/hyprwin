@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.17763.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ApplicationManifest>../../src/HyprWin/app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Run the application entry point, pipe, hooks and recovery unchanged.
+         Only the logger (which also determines Session.FilePath) is test-specific. -->
+    <Compile Include="../../src/HyprWin/**/*.cs"
+             Exclude="../../src/HyprWin/obj/**;../../src/HyprWin/bin/**;../../src/HyprWin/Logging/Log.cs" />
+    <Compile Include="../HyprWin.DesktopTests/PrivateDesktop.cs" />
+    <Using Include="System.IO" />
+    <ProjectReference Include="../../src/HyprWin.Core/HyprWin.Core.csproj" />
+  </ItemGroup>
+</Project>

@@ -11,7 +11,7 @@ public sealed record BarConfig
     /// <summary>Built-in widgets and their default format.</summary>
     public static readonly IReadOnlyDictionary<string, string> Kinds = new Dictionary<string, string>
     {
-        ["workspaces"] = "", ["title"] = "{}", ["layout"] = "{}", ["clock"] = "HH:mm",
+        ["workspaces"] = "", ["tabs"] = "", ["title"] = "{}", ["layout"] = "{}", ["clock"] = "HH:mm",
         ["cpu"] = "CPU {}%", ["memory"] = "RAM {}%", ["battery"] = "BAT {}%",
     };
 
@@ -26,6 +26,6 @@ public sealed record BarConfig
     public string Font { get; init; } = "Segoe UI";
     public int FontSize { get; init; } = 13;
     public IReadOnlyList<Widget> Left { get; init; } = [new("workspaces")];
-    public IReadOnlyList<Widget> Center { get; init; } = [new("title")];
+    public IReadOnlyList<Widget> Center { get; init; } = [new("tabs"), new("title")];
     public IReadOnlyList<Widget> Right { get; init; } = [new("cpu", "CPU {}%"), new("memory", "RAM {}%"), new("battery", "BAT {}%"), new("clock", "HH:mm")];
 }

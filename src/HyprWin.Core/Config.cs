@@ -5,7 +5,8 @@ namespace HyprWin.Core;
 [Flags]
 public enum Modifiers { None = 0, Super = 1, Alt = 2, Ctrl = 4, Shift = 8 }
 
-public enum LayoutType { Dwindle, Master }
+public enum LayoutType { Dwindle, Master, Columns, Rows, Grid, Monocle }
+public enum AnimationBackend { Window, Ghost }
 
 /// <summary>Where dwindle puts a new window. Auto: across the longer side.</summary>
 public enum SplitDirection { Auto, Right, Down }
@@ -17,7 +18,8 @@ public sealed record Keybind(Modifiers Mods, int Key, string Command, string Arg
 /// One thing to do with matching windows; the other effects are null or false. A null process, class or title matches everything.
 /// </summary>
 public sealed record WindowRule(WindowKind? Kind, string? Process = null, string? Class = null, string? Title = null,
-    string? Workspace = null, double? Opacity = null, bool NoAnimation = false)
+    string? Workspace = null, double? Opacity = null, bool NoAnimation = false, bool NoBorder = false,
+    bool NoHover = false, bool Passthrough = false, bool Pin = false, bool Pseudo = false)
 {
     public bool Matches(WindowInfo w) =>
         (Process is null || Process.Equals(w.Process, StringComparison.OrdinalIgnoreCase))
@@ -50,10 +52,21 @@ public sealed record Config
     public double MasterRatio { get; init; } = 0.55;
     public int MasterCount { get; init; } = 1;
 
+    public Modifiers ModKey { get; init; } = Modifiers.Super;
+    public bool DefaultBinds { get; init; } = true;
+    public bool MouseBinds { get; init; } = true;
+    public bool MouseWheelWorkspaces { get; init; } = true;
+    public bool DragSplit { get; init; } = true;
+    public bool DropPreview { get; init; } = true;
+    public int SnapDistance { get; init; } = 10;
+    public int DragThreshold { get; init; } = 4;
+
     public bool FocusFollowsMouse { get; init; } = true;
 
     /// <summary>Move the mouse along when the focus is moved with the keyboard.</summary>
-    public bool CursorWarping { get; init; }
+    public bool CursorWarping { get; init; } = true;
+    public bool BypassSizeLimits { get; init; }
+    public bool FloatOnMinimumSize { get; init; }
 
     public Gradient ActiveBorder { get; init; } = new(45, 0x89b4fa);
     public Gradient InactiveBorder { get; init; } = new(45, 0x45475a);
@@ -69,6 +82,7 @@ public sealed record Config
 
     /// <summary>Null follows the "Animation effects" switch in the Windows settings.</summary>
     public bool? Animations { get; init; }
+    public AnimationBackend AnimationBackend { get; init; } = AnimationBackend.Window;
     public double AnimationSpeed { get; init; } = 1;
 
     public static readonly IReadOnlyDictionary<string, Curve> DefaultCurves = new Dictionary<string, Curve>
@@ -84,10 +98,11 @@ public sealed record Config
 
     public static readonly IReadOnlyDictionary<string, Animation> DefaultAnimations = new Dictionary<string, Animation>
     {
-        ["windows"] = new(true, 250, DefaultCurves["easeOutQuint"]),       // moving and resizing
+        ["open"] = new(true, 300, DefaultCurves["easeOutQuint"], StartScale: 0.87, Spring: true, Critical: true),
+        ["windows"] = new(true, 300, DefaultCurves["easeOutQuint"], Spring: true, Critical: true),
         ["fade"] = new(true, 150, DefaultCurves["almostLinear"]),          // opening, and opacity when the focus changes
-        ["workspaces"] = new(true, 200, DefaultCurves["easeOutQuint"]),
-        ["border"] = new(true, 250, DefaultCurves["easeOutQuint"]),        // colour when the focus changes
+        ["workspaces"] = new(true, 300, DefaultCurves["almostLinear"], Slide: true),
+        ["border"] = new(true, 539, DefaultCurves["easeOutQuint"]),        // colour when the focus changes
         ["borderangle"] = new(false, 5000, DefaultCurves["linear"]),       // turns the gradient forever
     };
 
@@ -111,12 +126,36 @@ public sealed record Config
 
     public IReadOnlyList<Keybind> Keybinds { get; init; } = DefaultKeybinds(Modifiers.Super, 10);
 
+    /// <summary>Resolve independent rules once per window or reload, outside the frame loop.</summary>
+    public WindowRule EffectsFor(WindowInfo info)
+    {
+        WindowRule effects = new(null);
+        foreach (var rule in WindowRules)
+        {
+            if (!rule.Matches(info)) continue;
+            effects = effects with
+            {
+                Kind = rule.Kind ?? effects.Kind,
+                Pin = rule.Kind is null ? effects.Pin : rule.Pin,
+                Pseudo = rule.Kind is null ? effects.Pseudo : rule.Pseudo,
+                Opacity = rule.Opacity ?? effects.Opacity,
+                Workspace = rule.Workspace ?? effects.Workspace,
+                NoAnimation = effects.NoAnimation || rule.NoAnimation,
+                NoBorder = effects.NoBorder || rule.NoBorder,
+                NoHover = effects.NoHover || rule.NoHover,
+                Passthrough = effects.Passthrough || rule.Passthrough,
+            };
+        }
+        return effects;
+    }
+
     public LayoutType LayoutFor(string workspace) => WorkspaceRules.GetValueOrDefault(workspace)?.Layout ?? Layout;
 
     public ILayout CreateLayout(LayoutType kind) => kind switch
     {
         LayoutType.Master => new MasterLayout(MasterRatio, MasterCount),
-        _ => new DwindleLayout(SplitDirection, PreserveSplit),
+        LayoutType.Dwindle => new DwindleLayout(SplitDirection, PreserveSplit),
+        _ => new GridLayout(kind),
     };
 
     public static List<Keybind> DefaultKeybinds(Modifiers mod, int workspaces)
@@ -126,9 +165,20 @@ public sealed record Config
         List<Keybind> binds =
         [
             new(mod, 'Q', "close"),
+            new(mod, 0x08, "workspace", "previous"),
+            new(alternate, 'P', "pin"),
+            new(alternate, 'C', "centerwindow"),
+            new(alternate, 'V', "pseudo"),
+            new(alternate, 'T', "swapsplit"),
+            new(alternate, 'G', "togglegroup"),
+            new(alternate, 0xBE, "changegroupactive", "next"),
+            new(alternate, 0xBC, "changegroupactive", "prev"),
+            new(mod, 0xBE, "cycle", "next"),
+            new(mod, 0xBC, "cycle", "prev"),
             new(mod, 'V', "togglefloating"),
             new(mod, 'F', "fullscreen"),
             new(mod, 'T', "layout", "toggle"),
+            new(mod | Modifiers.Shift, 'T', "togglesplit"),
             new(mod, Return, "exec", "wt.exe"),
             new(mod, 'S', "togglespecialworkspace"),
             new(alternate, 'S', "movetoworkspace", Workspace.SpecialName), // Win+Shift+S is Windows' screenshot key
@@ -145,7 +195,7 @@ public sealed record Config
         {
             foreach (int k in new[] { key, arrow })
             {
-                binds.Add(new(mod, k, "movefocus", direction));
+                if (mod != Modifiers.Super || k != 'L') binds.Add(new(mod, k, "movefocus", direction));
                 binds.Add(new(mod | Modifiers.Shift, k, "movewindow", direction));
                 binds.Add(new(alternate, k, "resize", direction));
             }

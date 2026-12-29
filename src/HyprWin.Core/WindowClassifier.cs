@@ -24,18 +24,21 @@ public static class WindowClassifier
     private static readonly HashSet<string> ShellProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
         "StartMenuExperienceHost.exe", "ShellExperienceHost.exe", "SearchHost.exe", "SearchApp.exe",
+        "SearchUI.exe", "ShellHost.exe", "Widgets.exe", "GameBar.exe", "GameBarFTServer.exe",
         "TextInputHost.exe", "LockApp.exe", "LogonUI.exe", "consent.exe", "ScreenClippingHost.exe",
         "winlogon.exe", "csrss.exe", "dwm.exe",
     };
+
+    public static bool IsShellClass(string name) => ShellClasses.Contains(name);
 
     public static WindowKind Classify(WindowInfo w, Config config)
     {
         bool Has(uint flag) => (w.Style & flag) == flag;
         bool HasEx(uint flag) => (w.ExStyle & flag) != 0;
 
-        if (Has(WS_CHILD) || ShellClasses.Contains(w.Class) || ShellProcesses.Contains(w.Process))
+        if (Has(WS_CHILD) || IsShellClass(w.Class) || ShellProcesses.Contains(w.Process))
             return WindowKind.Ignore;
-        if (HasEx(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) && !HasEx(WS_EX_APPWINDOW))
+        if (HasEx(WS_EX_NOACTIVATE) || (HasEx(WS_EX_TOOLWINDOW) && !HasEx(WS_EX_APPWINDOW)))
             return WindowKind.Ignore;
         // Menus, splash screens and drop-downs have neither a caption nor a sizing frame.
         if (w.Title.Length == 0 || (!Has(WS_CAPTION) && !Has(WS_THICKFRAME)))
@@ -43,7 +46,7 @@ public static class WindowClassifier
 
         if (config.WindowRules.LastOrDefault(r => r.Kind is not null && r.Matches(w))?.Kind is { } kind)
             return kind;
-        if (w.HasOwner || w.Class == "#32770" || !Has(WS_THICKFRAME) || HasEx(WS_EX_TOPMOST))
+        if (Has(0x80000000) || w.HasOwner || w.Class == "#32770" || !Has(WS_THICKFRAME) || HasEx(WS_EX_TOPMOST))
             return WindowKind.Float;
         return WindowKind.Tile;
     }

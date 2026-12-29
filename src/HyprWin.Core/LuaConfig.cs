@@ -29,11 +29,21 @@ public sealed class LuaConfig : IDisposable
         ["layout"] = (c, v) => c with { Layout = OneOf<LayoutType>(v) },
         ["split_direction"] = (c, v) => c with { SplitDirection = OneOf<SplitDirection>(v) },
         ["preserve_split"] = (c, v) => c with { PreserveSplit = Bool(v) },
-        ["master_ratio"] = (c, v) => c with { MasterRatio = Number(v, 0.1, 0.9) },
+        ["master_ratio"] = (c, v) => c with { MasterRatio = Number(v, 0, 1) },
         ["master_count"] = (c, v) => c with { MasterCount = Math.Max(1, Size(v)) },
         ["workspaces"] = (c, v) => c with { Workspaces = Math.Clamp(Size(v), 1, 99) },
+        ["default_binds"] = (c, v) => c with { DefaultBinds = Bool(v) },
+        ["mouse_binds"] = (c, v) => c with { MouseBinds = Bool(v) },
+        ["mouse_wheel_workspaces"] = (c, v) => c with { MouseWheelWorkspaces = Bool(v) },
+        ["drag_split"] = (c, v) => c with { DragSplit = Bool(v) },
+        ["drop_preview"] = (c, v) => c with { DropPreview = Bool(v) },
+        ["snap_distance"] = (c, v) => c with { SnapDistance = Size(v) },
+        ["drag_threshold"] = (c, v) => c with { DragThreshold = Size(v) },
         ["focus_follows_mouse"] = (c, v) => c with { FocusFollowsMouse = Bool(v) },
         ["cursor_warping"] = (c, v) => c with { CursorWarping = Bool(v) },
+        ["cursor_follows_focus"] = (c, v) => c with { CursorWarping = Bool(v) },
+        ["bypass_size_limits"] = (c, v) => c with { BypassSizeLimits = Bool(v) },
+        ["float_on_minimum_size"] = (c, v) => c with { FloatOnMinimumSize = Bool(v) },
         ["active_border"] = (c, v) => c with { ActiveBorder = Colors(v) },
         ["inactive_border"] = (c, v) => c with { InactiveBorder = Colors(v) },
         ["active_opacity"] = (c, v) => c with { ActiveOpacity = Number(v, 0.1, 1) },
@@ -43,6 +53,7 @@ public sealed class LuaConfig : IDisposable
         ["blur"] = (c, v) => c with { Blur = Bool(v) },
         ["rounding"] = (c, v) => c with { Rounding = Size(v) },
         ["animations"] = (c, v) => c with { Animations = Bool(v) },
+        ["animation_backend"] = (c, v) => c with { AnimationBackend = OneOf<AnimationBackend>(v) },
         ["animation_speed"] = (c, v) => c with { AnimationSpeed = Number(v, 0.1, 10) },
     };
 
@@ -59,7 +70,7 @@ public sealed class LuaConfig : IDisposable
     private readonly List<(Modifiers Mods, int Key, Keybind? Bind)> _binds = []; // in order; null = unbind
     private readonly Dictionary<string, List<LuaFunction>> _handlers = [];
     private readonly Stopwatch _running = new();
-    private bool _loading = true;
+    private bool _loading = true, _disposed;
 
     /// <summary>Runs a config. Throws <see cref="ConfigException"/> if it has an error.</summary>
     /// <param name="dispatch">Runs a command with its argument.</param>
@@ -116,11 +127,16 @@ public sealed class LuaConfig : IDisposable
         }
     }
 
-    public void Dispose() => _lua.Dispose();
+    public void Dispose()
+    {
+        _disposed = true;
+        _lua.Dispose();
+    }
 
     /// <returns>The first result, if any.</returns>
     private object? Call(LuaFunction function, params object[] args)
     {
+        if (_disposed) return null; // a click on an old bar may still be queued after reload
         object? result = null;
         try
         {
@@ -145,6 +161,7 @@ public sealed class LuaConfig : IDisposable
     private string? Bind(string where, object? mods, object? key, object? command, object? arg)
     {
         if (ParseChord(mods, key, out var chord) is { } problem) return problem;
+        if (chord == (Modifiers.Super, 'L')) return "Win+L is reserved for Windows lock";
         if (IsReserved(chord))
             return "this shortcut is reserved for pausing and quitting HyprWin";
 
@@ -198,9 +215,14 @@ public sealed class LuaConfig : IDisposable
                 return $"windowrule(\"opacity\", ...) needs {e.Message} as its third argument";
             }
         }
+        else if (kind is "pin") rule = new WindowRule(WindowKind.Float, Pin: true);
+        else if (kind is "pseudo") rule = new WindowRule(WindowKind.Tile, Pseudo: true);
+        else if (kind is "noborder") rule = new WindowRule(null, NoBorder: true);
+        else if (kind is "nohover") rule = new WindowRule(null, NoHover: true);
+        else if (kind is "passthrough") rule = new WindowRule(null, Passthrough: true);
         else if (kind is "noanimation") rule = new WindowRule(null, NoAnimation: true);
         else if (Enum.TryParse<WindowKind>(kind as string, ignoreCase: true, out var parsed) && Enum.IsDefined(parsed)) rule = new WindowRule(parsed);
-        else return $"unknown rule \"{Text(kind)}\", use \"float\", \"tile\", \"ignore\", \"workspace\", \"opacity\" or \"noanimation\"";
+        else return $"unknown rule \"{Text(kind)}\", use \"float\", \"tile\", \"ignore\", \"workspace\", \"opacity\", \"pin\", \"pseudo\", \"noborder\", \"nohover\", \"passthrough\" or \"noanimation\"";
 
         if (match is string process)
         {
@@ -305,7 +327,12 @@ public sealed class LuaConfig : IDisposable
                 {
                     case "enabled": animation = animation with { Enabled = Bool(value) }; break;
                     case "duration": animation = animation with { Duration = (int)Number(value, 1, 60000) }; break;
-                    case "curve": animation = animation with { Curve = _curves.GetValueOrDefault(Text(value)) ?? throw new FormatException("the name of a curve: " + string.Join(", ", _curves.Keys)) }; break;
+                    case "damping" when text is "open" or "windows":
+                        if (value is not ("default" or "underdamped" or "critical")) throw new FormatException("\"underdamped\" or \"critical\"");
+                        animation = animation with { Critical = value is "critical" };
+                        break;
+                    case "curve": animation = animation with { Spring = false, Critical = false, Curve = _curves.GetValueOrDefault(Text(value)) ?? throw new FormatException("the name of a curve: " + string.Join(", ", _curves.Keys)) }; break;
+                    case "scale" when text == "open": animation = animation with { StartScale = Number(value, 0.5, 1) }; break;
                     case "style" when text == "workspaces" && value is ("slide" or "fade"): animation = animation with { Slide = value is "slide" }; break;
                     case "style" when text == "workspaces": throw new FormatException("\"slide\" or \"fade\"");
                     default: Skip($"{where}the animation \"{text}\" has no setting \"{Text(key)}\""); break;
@@ -385,14 +412,17 @@ public sealed class LuaConfig : IDisposable
         config = config with { Bar = ReadBar() };
 
         var binds = new Dictionary<(Modifiers, int), Keybind>();
-        foreach (var bind in Config.DefaultKeybinds(mod, config.Workspaces)) // some coincide if modkey is unusual; the first one wins
-            if (!IsReserved((bind.Mods, bind.Key))) binds.TryAdd((bind.Mods, bind.Key), bind);
+        if (config.DefaultBinds)
+        {
+            foreach (var bind in Config.DefaultKeybinds(mod, config.Workspaces)) // some coincide if modkey is unusual; the first one wins
+                if (!IsReserved((bind.Mods, bind.Key))) binds.TryAdd((bind.Mods, bind.Key), bind);
+        }
         foreach (var (mods, key, bind) in _binds)
         {
             if (bind is null) binds.Remove((mods, key));
             else binds[(mods, key)] = bind;
         }
-        return config with { Keybinds = [.. binds.Values], WindowRules = [.. config.WindowRules, .. _rules], WorkspaceRules = _workspaceRules, AnimationRules = _animations, MonitorRules = _monitorRules };
+        return config with { ModKey = mod, Keybinds = [.. binds.Values], WindowRules = [.. config.WindowRules, .. _rules], WorkspaceRules = _workspaceRules, AnimationRules = _animations, MonitorRules = _monitorRules };
     }
 
     private BarConfig ReadBar()
